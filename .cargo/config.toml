@@ -1,0 +1,4 @@
+# 本机是 GNU 工具链（无 MSVC）。GNU ld 无法处理包含中文的工程路径，
+# 改用 Rust 自带的 rust-lld 作为链接器即可直接在当前目录 `cargo build`。
+[target.x86_64-pc-windows-gnu]
+linker = "rust-lld"

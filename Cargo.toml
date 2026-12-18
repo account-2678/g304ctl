@@ -1,0 +1,20 @@
+[package]
+name = "g304ctl"
+version = "0.1.0"
+edition = "2021"
+description = "Tiny HID++ 2.0 driver for Logitech G304: battery, current DPI and 5 DPI slots"
+license = "MIT"
+
+[[bin]]
+name = "g304ctl"
+path = "src/main.rs"
+
+[dependencies]
+# 故意零依赖：只用 std + Win32 FFI，编译快、体积小
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
