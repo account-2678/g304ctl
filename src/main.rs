@@ -3,6 +3,7 @@
 //!
 //! 无参数运行（例如双击 exe）会打开图形界面；带子命令运行则是命令行工具。
 
+mod autostart;
 mod crc;
 mod gui;
 mod hidpp;
@@ -27,7 +28,11 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.is_empty() {
         // 无参数：打开图形界面（解决“双击闪退”）
-        return launch_gui_from_double_click();
+        return launch_gui(false);
+    }
+    // --tray / --silent：开机自启用，静默启动到系统托盘，不打开主界面
+    if args.len() == 1 && matches!(args[0].as_str(), "--tray" | "-tray" | "tray" | "--silent" | "--minimized") {
+        return launch_gui(true);
     }
     match run(&args) {
         Ok(()) => ExitCode::SUCCESS,
@@ -38,9 +43,10 @@ fn main() -> ExitCode {
     }
 }
 
-/// 双击启动（控制台窗口只属于本进程）时先释放控制台，避免界面后面挂着一个黑框；
+/// 启动图形界面。双击启动（控制台窗口只属于本进程）时先释放控制台，避免界面后面挂着一个黑框；
 /// 若从已有的终端里运行 `g304ctl`，则保留那个终端窗口。
-fn launch_gui_from_double_click() -> ExitCode {
+/// `start_hidden = true` 时只显示托盘图标，主窗口保持隐藏（开机自启的静默模式）。
+fn launch_gui(start_hidden: bool) -> ExitCode {
     let mut pids = [0u32; 4];
     let count = unsafe { GetConsoleProcessList(pids.as_mut_ptr(), 4) };
     let detached = count <= 1;
@@ -49,7 +55,7 @@ fn launch_gui_from_double_click() -> ExitCode {
             FreeConsole();
         }
     }
-    match gui::run() {
+    match gui::run(start_hidden) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             if detached {
@@ -70,7 +76,8 @@ fn launch_gui_from_double_click() -> ExitCode {
 fn run(args: &[String]) -> Result<(), String> {
     let first = args.first().map(String::as_str).unwrap_or("status");
     match first {
-        "gui" | "界面" => gui::run(),
+        "gui" | "界面" => gui::run(false),
+        "autostart" | "开机启动" => cmd_autostart(&args[1..]),
         "status" | "info" | "电量" => cmd_status(),
         "dpi" | "档位" | "set-dpi" => {
             if args.len() == 1 {
@@ -239,6 +246,34 @@ fn cmd_set_dpi(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+fn cmd_autostart(args: &[String]) -> Result<(), String> {
+    let action = args.first().map(String::as_str).unwrap_or("status");
+    match action {
+        "status" | "状态" | "" => {
+            match autostart::query_command() {
+                Some(cmd) => {
+                    println!("开机自启  : 已开启");
+                    println!("启动命令  : {cmd}");
+                    println!("说明      : 开机后静默启动到系统托盘（不打开主界面），后台监控电量");
+                }
+                None => println!("开机自启  : 未开启"),
+            }
+            Ok(())
+        }
+        "on" | "开" | "enable" => {
+            autostart::enable()?;
+            println!("已开启开机自启：开机后会静默启动到系统托盘（不打开主界面），继续监控鼠标电量。");
+            Ok(())
+        }
+        "off" | "关" | "disable" => {
+            autostart::disable()?;
+            println!("已关闭开机自启。");
+            Ok(())
+        }
+        other => Err(format!("未知参数 “{other}”，用法：g304ctl autostart [on|off|status]")),
+    }
+}
+
 fn cmd_set_slot(args: &[String]) -> Result<(), String> {
     let first = args
         .first()
@@ -266,6 +301,9 @@ fn print_help() {
 
 用法:
   g304ctl [gui]                 打开图形界面（直接双击 exe 也是打开界面）
+  g304ctl --tray                静默启动到系统托盘（不打开主界面，开机自启用）
+  g304ctl autostart [on|off|status]
+                                开启/关闭/查看开机自启（写入当前用户的 Run 启动项）
   g304ctl status                查看状态：电量、当前 DPI、五档 DPI
   g304ctl dpi <1> <2> <3> <4> <5>
                                 设置 DPI 档位并写入板载内存（可只给 1–5 个值，
@@ -284,6 +322,8 @@ fn print_help() {
   · 图形界面下：关闭窗口会最小化到系统托盘（右键托盘图标可显示/刷新/退出）；
     点击档位右侧按钮可直接切换 DPI；按鼠标 DPI 键切换档位时界面会自动同步；
     电量低于 10% 时发送 Windows 系统通知；
+    勾选界面上的“开机自启（静默到托盘）”后，开机时只启动到托盘、不弹主界面，
+    在后台继续监控电量（等价于运行 `g304ctl --tray`）；
   · 鼠标休眠时首次通信可能失败，移动一下鼠标后重试即可。",
         env!("CARGO_PKG_VERSION")
     );

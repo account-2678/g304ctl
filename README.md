@@ -1,7 +1,7 @@
 # g304ctl — 罗技 G304 极简开源驱动（GUI + CLI）
 
 用 Rust 写的 G304 专用小工具，直接通过 HID++ 2.0 协议和鼠标对话，**不需要安装 G HUB / LGS**，
-没有任何第三方 crate 依赖。单个 exe 约 415 KB（含内嵌的多尺寸应用图标）。
+没有任何第三方 crate 依赖。单个 exe 约 420 KB（含内嵌的多尺寸应用图标）。
 
 功能：
 
@@ -12,7 +12,8 @@
 5. **在界面上点击某档的“切换”按钮即可直接切换 DPI**（不用去按鼠标上的 DPI 键）
 6. **实时同步**：按鼠标上的 DPI 键切换档位时，界面约 0.6 秒内自动更新
 7. **低电量通知**：电量低于 10% 时通过 Windows 11 官方通知（WinRT Toast）提醒，同一低电状态只提醒一次
-8. **内存占用小**：可见窗口时专用内存约 3 MB，隐藏到托盘后工作集约 0.5 MB
+8. **开机自启（静默到托盘）**：界面上一键勾选，开机后不弹主界面、只驻留托盘继续监控电量
+9. **内存占用小**：可见窗口时专用内存约 3 MB，隐藏到托盘后工作集约 0.5 MB
 
 ## 使用
 
@@ -35,6 +36,12 @@
 - **低电量通知**：电量低于 10%（G304 电量以 5% 为步进，实际在 5% 时触发，且不在充电时）会弹出
   Windows 11 系统通知“G304 鼠标电量低 — 电量仅剩 5%，请及时更换电池。”；同一次低电状态只提醒一次，
   电量回到 10% 以上后再次低于阈值会重新提醒。
+- **开机自启（静默到托盘）**：界面底部“写入到鼠标 / 刷新”右侧有复选框 **“开机自启（静默到托盘）”**，
+  勾选后会在 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` 写入启动项
+  `G304Ctl = "<exe 完整路径>" --tray`（当前用户，无需管理员权限）。开机后程序以 `--tray` 参数
+  **静默启动**：不显示主窗口，只在托盘区放一个图标，同时后台照常轮询电量与当前 DPI，
+  电量低于 10% 时照常弹出系统通知；单击托盘图标才会打开主界面。取消勾选即删除启动项。
+  如果之后移动了 exe 位置，下次运行时勾选框初始化会自动把启动项路径更新为当前位置。
 - 窗口按系统 DPI 缩放（175% 缩放下实测布局正常），支持 Tab 切换、回车写入。
 - **应用图标**：蓝色圆角徽章 + 白色游戏鼠标剪影（滚轮、双侧键、DPI 指示灯条），同时用于
   资源管理器里的 exe 文件图标、任务栏 / Alt+Tab 图标、窗口标题栏图标和系统托盘图标；
@@ -46,6 +53,8 @@
 
 ```text
 g304ctl                          打开图形界面（同双击）
+g304ctl --tray                   静默启动到系统托盘（不打开主界面，开机自启用）
+g304ctl autostart on|off|status  开启 / 关闭 / 查看开机自启（当前用户 Run 启动项）
 g304ctl status                   查看状态：电量、当前 DPI、五档 DPI
 g304ctl dpi 400 800 1200 3200 6400
                                  设置 DPI 档位并写入板载内存
@@ -124,6 +133,11 @@ DPI 范围  : 200–12000，步进 50
   数据项 `OffsetToData` 用 `IMAGE_REL_AMD64_ADDR32NB` 重定位），通过 `cargo:rustc-link-arg` 交给
   rust-lld 链接进 exe。界面里用 `LoadImageW(hinstance, MAKEINTRESOURCE(1), IMAGE_ICON, ...)` 按
   `SM_CXICON/SM_CXSMICON` 加载大/小图标，设置窗口类图标并 `WM_SETICON`，托盘复用同一小图标。
+- **开机自启**：`src/autostart.rs` 用 `RegOpenKeyExW` / `RegSetValueExW` / `RegDeleteValueW` 维护
+  `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` 下的 `G304Ctl` 值（类型 `REG_SZ`，内容为
+  `"<exe>" --tray`）；界面复选框（`BS_AUTOCHECKBOX`）初始化时读取注册表状态，勾选/取消即写入/删除，
+  失败时自动恢复勾选状态并在状态行提示错误。`main()` 识别 `--tray` 后调用 `gui::run(true)`，
+  `gui::run` 跳过 `ShowWindow` 只创建隐藏窗口、添加托盘图标并启动轮询线程，因此不会弹出主界面。
 - **内存优化**（针对原来“占用 24 MB”的问题）：
   - 界面只有数字输入框，启动时调用 `ImmDisableIME(-1)` 并对每个输入框 `ImmAssociateContext(hwnd, NULL)`，
     阻止系统把中文输入法（测试机上的搜狗拼音，约 30 MB 动态库）注入本进程——这是之前内存偏大的主因；
@@ -154,8 +168,9 @@ g304ctl/
 ├─ tools/
 │  └─ make_icon.py       图标绘制脚本（Pillow，零额外依赖）
 └─ src/
-   ├─ main.rs            入口：无参数进 GUI；命令行子命令与输出
-   ├─ gui.rs             原生 Win32 图形界面 + 系统托盘 + 实时轮询 + 低电量触发
+   ├─ main.rs            入口：无参数进 GUI；--tray 静默进托盘；命令行子命令与输出
+   ├─ gui.rs             原生 Win32 图形界面 + 系统托盘 + 实时轮询 + 低电量触发 + 开机自启勾选
+   ├─ autostart.rs       开机自启：读写 HKCU Run 启动项（"<exe>" --tray）
    ├─ notify.rs          WinRT Toast 系统通知（动态调用 combase，自动注册 AUMID）
    ├─ hidpp.rs           HID++ 2.0 协议：设备探测、电量、DPI、板载配置、轻量轮询 + 单元测试
    ├─ winhid.rs          Win32 HID：SetupDi 枚举、带超时的 OVERLAPPED 读写
@@ -203,7 +218,10 @@ Win32 API 的用法：`kernel32` / `user32` / `gdi32` / `shell32` / `advapi32` �
 - 175% 系统缩放下界面布局无截断、无重叠；内存见上文“内存优化”一节；
 - 图标：`ExtractIconExW` 能从 exe 提取大/小图标；标题栏、任务栏按钮、托盘溢出面板、
   exe 文件图标均显示蓝色鼠标图标（`WM_GETICON` 大小图标句柄非空，PE 资源目录含
-  RT_ICON 9 条 + RT_GROUP_ICON 1 条）。
+  RT_ICON 9 条 + RT_GROUP_ICON 1 条）；
+- 开机自启：GUI 勾选复选框 → 注册表 `Run\G304Ctl` 写入 `"<exe>" --tray`，取消勾选即删除；
+  `g304ctl --tray` 启动后主窗口 `IsWindowVisible = false`、进程常驻、状态已读取并持续轮询，
+  左键单击托盘图标才显示窗口。
 
 ## 排障
 

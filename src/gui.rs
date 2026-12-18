@@ -30,8 +30,13 @@ const WM_PAINT: u32 = 0x000F;
 const WM_ERASEBKGND: u32 = 0x0014;
 const WM_CTLCOLORSTATIC: u32 = 0x0138;
 const WM_CTLCOLOREDIT: u32 = 0x0133;
+const WM_CTLCOLORBTN: u32 = 0x0135;
 const WM_SETFONT: u32 = 0x0030;
 const WM_COMMAND: u32 = 0x0111;
+const BM_GETCHECK: u32 = 0x00F0;
+const BM_SETCHECK: u32 = 0x00F1;
+const BST_UNCHECKED: usize = 0;
+const BST_CHECKED: usize = 1;
 const WM_CONTEXTMENU: u32 = 0x007B;
 const WM_LBUTTONUP: u32 = 0x0202;
 const WM_LBUTTONDBLCLK: u32 = 0x0203;
@@ -62,6 +67,7 @@ const ES_AUTOHSCROLL: u32 = 0x0080;
 const ES_NUMBER: u32 = 0x2000;
 const BS_DEFPUSHBUTTON: u32 = 0x0001;
 const BS_PUSHBUTTON: u32 = 0x0000;
+const BS_AUTOCHECKBOX: u32 = 0x0003;
 
 const CS_HREDRAW: u32 = 0x0002;
 const CS_VREDRAW: u32 = 0x0001;
@@ -87,6 +93,7 @@ const NULL_PEN: i32 = 8;
 
 const ID_WRITE: usize = 101;
 const ID_REFRESH: usize = 102;
+const ID_AUTOSTART: usize = 103;
 const ID_SLOT_BASE: usize = 110; // 110..114 = 第 1..5 档“切换”按钮
 const ID_TRAY_SHOW: usize = 201;
 const ID_TRAY_REFRESH: usize = 202;
@@ -513,6 +520,7 @@ struct App {
     c_slot_btns: [Hwnd; DPI_SLOTS],
     c_write: Hwnd,
     c_refresh: Hwnd,
+    c_autostart: Hwnd,
     c_status: Hwnd,
 }
 
@@ -561,6 +569,7 @@ impl App {
             c_slot_btns: [null_mut(); DPI_SLOTS],
             c_write: null_mut(),
             c_refresh: null_mut(),
+            c_autostart: null_mut(),
             c_status: null_mut(),
         }
     }
@@ -625,7 +634,26 @@ impl App {
         let by = y0 + row_h * DPI_SLOTS as i32 + 12; // 458
         self.c_write = child(p, d, "BUTTON", "写入到鼠标", WS_TABSTOP | BS_DEFPUSHBUTTON, 0, 20, by, 132, 34, ID_WRITE, self.f_body);
         self.c_refresh = child(p, d, "BUTTON", "刷新", WS_TABSTOP | BS_PUSHBUTTON, 0, 164, by, 92, 34, ID_REFRESH, self.f_body);
+        self.c_autostart = child(
+            p,
+            d,
+            "BUTTON",
+            "开机自启（静默到托盘）",
+            WS_TABSTOP | BS_AUTOCHECKBOX,
+            0,
+            272,
+            by + 4,
+            188,
+            26,
+            ID_AUTOSTART,
+            self.f_small,
+        );
         self.c_status = child(p, d, "STATIC", "正在读取鼠标状态…", SS_LEFT, 0, 20, by + 44, 440, 40, 0, self.f_small);
+        // 初始化开机自启勾选状态（若程序被移动过，顺手把启动项路径更新为当前 exe）
+        crate::autostart::sync_path_if_enabled();
+        if crate::autostart::is_enabled() {
+            SendMessageW(self.c_autostart, BM_SETCHECK, BST_CHECKED, 0);
+        }
         SetFocus(self.c_edits[0]);
     }
 
@@ -798,6 +826,32 @@ impl App {
         );
         PostMessageW(self.hwnd, WM_NULL, 0, 0);
         DestroyMenu(menu);
+    }
+
+    // ---------- 开机自启 ----------
+    /// 勾选/取消“开机自启（静默到托盘）”：写入或删除 HKCU 的 Run 启动项。
+    unsafe fn on_toggle_autostart(&mut self) {
+        let checked = SendMessageW(self.c_autostart, BM_GETCHECK, 0, 0) == BST_CHECKED as isize;
+        let res = if checked {
+            crate::autostart::enable()
+        } else {
+            crate::autostart::disable()
+        };
+        match res {
+            Ok(()) => {
+                if checked {
+                    self.set_status("已开启开机自启：开机后会静默启动到托盘，在后台监控鼠标电量", 1);
+                } else {
+                    self.set_status("已关闭开机自启", 0);
+                }
+            }
+            Err(e) => {
+                // 写注册表失败：把勾选框恢复原状，避免界面与实际状态不一致
+                let revert = if checked { BST_UNCHECKED } else { BST_CHECKED };
+                SendMessageW(self.c_autostart, BM_SETCHECK, revert, 0);
+                self.set_status(&format!("设置开机自启失败：{}", e.replace('\n', " ")), 2);
+            }
+        }
     }
 
     // ---------- 低电量通知 ----------
@@ -1288,6 +1342,7 @@ unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, wparam: usize, lparam: 
             match id {
                 ID_WRITE | 1 => app.start_write(), // 1 = IDOK（回车触发默认按钮）
                 ID_REFRESH | ID_TRAY_REFRESH => app.start_load(),
+                ID_AUTOSTART => app.on_toggle_autostart(),
                 ID_TRAY_SHOW => app.show_main(),
                 ID_TRAY_EXIT => app.exit_app(),
                 n if n >= ID_SLOT_BASE && n < ID_SLOT_BASE + DPI_SLOTS => app.start_switch_slot(n - ID_SLOT_BASE),
@@ -1340,6 +1395,18 @@ unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, wparam: usize, lparam: 
             1
         }
         WM_CTLCOLORSTATIC => app.on_ctlcolor(wparam as Hdc, lparam as Hwnd),
+        WM_CTLCOLORBTN => {
+            // 让复选框背景与白色窗口融为一体（普通按钮仍交给系统默认绘制）
+            if lparam as Hwnd == app.c_autostart {
+                let hdc = wparam as Hdc;
+                SetBkMode(hdc, OPAQUE);
+                SetBkColor(hdc, rgb(255, 255, 255));
+                SetTextColor(hdc, rgb(60, 60, 60));
+                app.br_white as Hresult
+            } else {
+                DefWindowProcW(hwnd, msg, wparam, lparam)
+            }
+        }
         WM_CTLCOLOREDIT => {
             let hdc = wparam as Hdc;
             SetBkColor(hdc, rgb(255, 255, 255));
@@ -1357,7 +1424,8 @@ unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, wparam: usize, lparam: 
 }
 
 /// 启动图形界面（阻塞直到在托盘菜单里选择“退出”）。
-pub fn run() -> Result<(), String> {
+/// `start_hidden = true` 时为静默模式（开机自启）：只创建托盘图标并开始后台轮询，不显示主窗口。
+pub fn run(start_hidden: bool) -> Result<(), String> {
     unsafe {
         SetProcessDPIAware();
         disable_ime();
@@ -1428,8 +1496,10 @@ pub fn run() -> Result<(), String> {
         SendMessageW(hwnd, WM_SETICON, ICON_BIG, app_icon_big as isize);
         SendMessageW(hwnd, WM_SETICON, ICON_SMALL, app_icon_small as isize);
         (*app).create_controls();
-        ShowWindow(hwnd, SW_RESTORE);
-        UpdateWindow(hwnd);
+        if !start_hidden {
+            ShowWindow(hwnd, SW_RESTORE);
+            UpdateWindow(hwnd);
+        }
         (*app).tray_add();
         (*app).start_load();
         spawn_monitor(hwnd);
