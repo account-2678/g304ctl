@@ -1,6 +1,6 @@
 [package]
 name = "g304ctl"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2021"
 description = "Tiny HID++ 2.0 driver for Logitech G304: battery, current DPI and 5 DPI slots"
 license = "MIT"
